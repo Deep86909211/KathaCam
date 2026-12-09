@@ -5,12 +5,8 @@ import UIKit
 struct CameraScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var model = CameraModel()
-    @AppStorage("laptopIP") private var laptopIP = ""
-    @AppStorage("port") private var port = "9000"
-    @AppStorage("latency") private var latency = 200
-    @AppStorage("mode") private var mode = VideoMode.hd60
-    @AppStorage("bitrate") private var bitrate = 25
-    @AppStorage("microphone") private var microphone = false
+    @StateObject private var remote = RemoteControl()
+    @StateObject private var horizon = HorizonMonitor()
     @State private var settingsOpen = false
     @State private var battery: Float = -1
     @State private var thermal = ProcessInfo.processInfo.thermalState
@@ -18,13 +14,7 @@ struct CameraScreen: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            CameraPreview(session: model.camera.session,
-                          showVideo: model.previewReady && !model.dimmed) { point, lock in
-                model.camera.focus(at: point, lock: lock)
-            }
-            .ignoresSafeArea()
-            .accessibilityHidden(model.dimmed)
-
+            viewfinder
             if model.dimmed {
                 Button {
                     model.setDimmed(false)
@@ -37,27 +27,31 @@ struct CameraScreen: View {
                 controls
             }
         }
+        .preferredColorScheme(.dark)
         .statusBarHidden()
         .persistentSystemOverlays(model.dimmed ? .hidden : .automatic)
-        .sheet(isPresented: $settingsOpen) { settings }
+        .sheet(isPresented: $settingsOpen) { CameraSettingsScreen(camera: model, remote: remote) }
         .task {
-            UIDevice.current.isBatteryMonitoringEnabled = true
-            refreshBattery()
-            if scenePhase == .active { await model.activate() }
+            if scenePhase == .active { await activate() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
-                UIDevice.current.isBatteryMonitoringEnabled = true
-                refreshBattery()
-                thermal = ProcessInfo.processInfo.thermalState
-                Task { await model.activate() }
+                Task { await activate() }
             } else if phase == .background {
+                remote.stop()
+                horizon.stop()
                 model.enterBackground()
                 UIDevice.current.isBatteryMonitoringEnabled = false
             }
         }
+        .onChange(of: model.settings.level) { _, _ in refreshLevel() }
+        .onChange(of: model.captureSide) { _, _ in refreshLevel() }
+        .onChange(of: model.dimmed) { _, dimmed in
+            if dimmed { settingsOpen = false }
+            refreshLevel()
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryLevelDidChangeNotification)) { _ in
-            refreshBattery()
+            battery = UIDevice.current.batteryLevel
         }
         .onReceive(NotificationCenter.default.publisher(
             for: ProcessInfo.thermalStateDidChangeNotification
@@ -66,177 +60,221 @@ struct CameraScreen: View {
         }
     }
 
-    private var controls: some View {
-        VStack {
-            HStack(spacing: 10) {
-                HStack(spacing: 7) {
-                    Circle().fill(statusColor).frame(width: 8, height: 8)
-                    Text(model.status.rawValue).fontWeight(.semibold)
-                    if let rate = model.sendRate {
-                        Text("\(rate, specifier: "%.1f") Mbps").monospacedDigit()
-                            .accessibilityLabel("Sending \(rate, specifier: "%.1f") megabits per second")
-                    }
+    private var viewfinder: some View {
+        CameraPreview(session: model.camera.session,
+                      showVideo: model.previewReady && !model.dimmed,
+                      zoom: model.zoom, side: model.captureSide,
+                      stabilization: model.previewStabilization,
+                      focus: model.focus, onZoom: model.setZoom,
+                      onOrientation: model.sceneOrientationChanged,
+                      onStabilization: model.reportPreviewStabilization,
+                      onFocusMap: model.storeFocusMap)
+            .overlay {
+                if !model.dimmed {
+                    PreviewGuides(settings: model.settings, tilt: horizon.tilt)
                 }
-                .padding(.horizontal, 13)
-                .padding(.vertical, 9)
-                .background(.black.opacity(0.78), in: Capsule())
-                Spacer()
-                Label(battery >= 0 ? "\(Int((battery * 100).rounded()))%" : "—", systemImage: "battery.75percent")
-                    .padding(9)
-                    .background(.black.opacity(0.78), in: Capsule())
-                Button {
-                    settingsOpen = true
-                } label: {
-                    Image(systemName: "gearshape").frame(width: 46, height: 44)
-                        .background(.black.opacity(0.78), in: Capsule())
-                }
-                .accessibilityLabel("Stream settings")
-                .disabled(model.isStreaming || model.isConfiguring)
             }
-            Spacer()
-            if thermal == .serious || thermal == .critical {
-                message(thermal == .critical
-                        ? "Phone is very hot. Stop and let it cool."
-                        : "Phone is getting hot. Try 1080p30 or lower the bitrate.",
-                        icon: "thermometer.high", color: .orange)
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea()
+            .accessibilityHidden(model.dimmed)
+    }
+
+    private var controls: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Circle().fill(statusColor).frame(width: 8, height: 8).accessibilityHidden(true)
+                    Text(model.status.rawValue).fontWeight(.semibold)
+                    if let rate = model.sendRate, let target = model.streamTarget {
+                        Text("\(rate, specifier: "%.1f") / \(target) Mbps").monospacedDigit()
+                    }
+                    if let rtt = model.rtt { Text("\(rtt, specifier: "%.0f") ms RTT") }
+                }
+                .cameraRail()
+                Spacer(minLength: 4)
+                HStack(spacing: 9) {
+                    Label(battery < 0 ? "—" : "\(Int((battery * 100).rounded()))%", systemImage: "battery.75percent")
+                    Label(thermal.displayName, systemImage: "thermometer.medium")
+                        .foregroundStyle(isHot ? .orange : .white)
+                }
+                .cameraRail()
+                icon("gearshape", label: "Camera settings") {
+                    model.refreshNetwork()
+                    settingsOpen = true
+                }
+            }
+            Spacer(minLength: 0)
+            if isHot {
+                statusHint(thermal == .critical
+                           ? "Phone is very hot. Stop and let it cool."
+                           : "Phone is hot. Try blackout mode and 1080p30.", color: .orange)
             }
             if let problem = model.problem {
-                message(problem, icon: "exclamationmark.circle", color: .white)
+                statusHint(problem, color: .white)
             }
-            HStack(alignment: .bottom, spacing: 12) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Menu {
-                        ForEach(CameraLens.allCases) { lens in
-                            Button {
-                                Task { await model.selectLens(lens) }
-                            } label: {
-                                if lens == model.lens { Label(lens.rawValue, systemImage: "checkmark") }
-                                else { Text(lens.rawValue) }
-                            }
-                        }
-                    } label: {
-                        Label(model.lens.rawValue, systemImage: "camera.aperture")
-                            .padding(.horizontal, 12).frame(height: 44)
-                            .background(.black.opacity(0.78), in: Capsule())
-                    }
-                    .accessibilityLabel("Camera lens, \(model.lens.rawValue)")
-                    .disabled(model.isConfiguring || model.isStopping || model.status == .connecting)
-                    if model.maxZoom > 1 {
-                        HStack(spacing: 9) {
-                            Text("\(model.zoom, specifier: "%.1f")×").monospacedDigit()
-                            Slider(value: Binding(get: { model.zoom }, set: model.setZoom),
-                                   in: 1...model.maxZoom)
-                            .tint(.white)
-                            .accessibilityLabel("Lens zoom")
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(width: 180, height: 44)
-                        .background(.black.opacity(0.78), in: Capsule())
-                        .disabled(model.isConfiguring || model.isStopping)
-                    }
-                }
-                Spacer(minLength: 0)
-                if model.isStreaming {
-                    Button {
-                        model.setDimmed(true)
-                    } label: {
-                        Image(systemName: "moon.fill")
-                            .frame(width: 46, height: 48)
-                            .background(.black.opacity(0.78), in: Capsule())
-                    }
-                    .accessibilityLabel("Black out the display")
-                    .disabled(model.isStopping || model.isConfiguring)
-                }
-                Button(action: streamButton) {
-                    Label(model.isStopping ? "Stopping…" : model.isStreaming ? "Stop" : "Start",
-                          systemImage: model.isStreaming ? "stop.fill" : "play.fill")
-                        .font(.headline)
-                        .padding(.horizontal, 22)
-                        .frame(minHeight: 48)
-                        .background(model.isStreaming ? Color.red : Color(red: 0.03, green: 0.35, blue: 0.23),
-                                    in: Capsule())
-                }
-                .disabled(model.isStopping || (!model.isStreaming && model.isConfiguring))
-            }
+            bottomRail
         }
         .font(.subheadline)
         .foregroundStyle(.white)
         .tint(.white)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+    }
+
+    private var bottomRail: some View {
+        HStack(spacing: 7) {
+            Menu {
+                ForEach(CameraLens.allCases) { lens in
+                    Button {
+                        Task { await model.selectLens(lens) }
+                    } label: {
+                        if model.lens == lens { Label(lens.rawValue, systemImage: "checkmark") }
+                        else { Text(lens.rawValue) }
+                    }
+                }
+            } label: {
+                Label(model.lens.rawValue, systemImage: "camera.aperture")
+                    .cameraRail()
+            }
+            .accessibilityLabel("Camera lens, \(model.lens.rawValue)")
+            .disabled(model.isConfiguring || model.isStopping)
+            if model.maxZoom > model.minZoom {
+                HStack(spacing: 2) {
+                    ZoomHoldButton(symbol: "minus", label: "Zoom out") {
+                        model.beginZoomHold(-1)
+                    } stop: { model.endZoomHold() }
+                    Slider(value: zoomPosition, in: 0...1)
+                        .accessibilityLabel("Lens zoom")
+                        .frame(minWidth: 48, idealWidth: 85, maxWidth: 115)
+                    ZoomHoldButton(symbol: "plus", label: "Zoom in") {
+                        model.beginZoomHold(1)
+                    } stop: { model.endZoomHold() }
+                }
+                .background(CameraChrome.rail, in: RoundedRectangle(cornerRadius: 10))
+                Button {
+                    model.setZoom(1)
+                } label: {
+                    VStack(spacing: 0) {
+                        Text("\(model.zoom, specifier: "%.1f")×").fontWeight(.semibold)
+                        if !model.focalLabel.isEmpty { Text(model.focalLabel).font(.caption) }
+                    }
+                    .monospacedDigit()
+                    .cameraRail()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Reset lens zoom to one times")
+            }
+            Spacer(minLength: 0)
+            if model.isStreaming {
+                icon("moon.fill", label: "Black out phone") { model.setDimmed(true) }
+                    .disabled(model.isStopping)
+            }
+            Button {
+                if model.isStreaming { model.stop() }
+                else if !model.start(), model.problem != nil { settingsOpen = true }
+            } label: {
+                Label(model.isStopping ? "Stopping…" : model.isStreaming ? "Stop" : "Start",
+                      systemImage: model.isStreaming ? "stop.fill" : "play.fill")
+                    .fontWeight(.bold)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 45)
+                    .foregroundStyle(model.isStreaming ? .white : Color.black)
+                    .background(model.isStreaming ? Color(red: 0.64, green: 0.15, blue: 0.16) : CameraChrome.mint,
+                                in: RoundedRectangle(cornerRadius: 10))
+            }
+            .buttonStyle(.plain)
+            .disabled(model.isStopping || model.isTesting || (!model.isStreaming && model.isConfiguring))
+        }
+    }
+
+    private func icon(_ glyph: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: glyph).frame(width: 44, height: 44)
+                .background(CameraChrome.rail, in: RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private func statusHint(_ text: String, color: Color) -> some View {
+        Text(text)
+            .multilineTextAlignment(.center)
+            .foregroundStyle(color)
+            .cameraRail()
+    }
+
+    private var isHot: Bool { thermal == .serious || thermal == .critical }
+
+    private var zoomPosition: Binding<Double> {
+        Binding(get: {
+            let span = log(model.maxZoom / model.minZoom)
+            return span > 0 ? max(0, min(1, log(model.zoom / model.minZoom) / span)) : 0
+        }, set: { position in
+            model.setZoom(model.minZoom * pow(model.maxZoom / model.minZoom, position))
+        })
     }
 
     private var statusColor: Color {
         switch model.status {
         case .disconnected: return .gray
-        case .connecting: return .yellow
-        case .live: return .green
+        case .searching, .connecting, .waiting, .waitingUSB: return .yellow
+        case .live: return CameraChrome.mint
         }
     }
 
-    private var settings: some View {
-        NavigationStack {
-            Form {
-                Section("OBS connection") {
-                    TextField("Laptop IPv4 address", text: $laptopIP)
-                        .keyboardType(.decimalPad)
-                        .textContentType(.none)
-                        .accessibilityLabel("Laptop IPv4 address")
-                    HStack {
-                        Text("Port")
-                        Spacer()
-                        TextField("9000", text: $port)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .accessibilityLabel("Port")
-                    }
-                    Stepper("Latency · \(latency) ms", value: $latency, in: 60...2000, step: 10)
-                }
-                Section("Capture") {
-                    Picker("Video mode", selection: $mode) {
-                        ForEach(VideoMode.allCases) { option in
-                            Text(option.rawValue).tag(option)
-                        }
-                    }
-                    Stepper("Video bitrate · \(bitrate) Mbps", value: $bitrate, in: 5...50)
-                    Slider(value: Binding(get: { Double(bitrate) }, set: { bitrate = Int($0) }),
-                           in: 5...50, step: 1)
-                    .accessibilityLabel("Target video bitrate")
-                    Toggle("iPhone microphone", isOn: $microphone)
+    private func activate() async {
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        battery = UIDevice.current.batteryLevel
+        thermal = ProcessInfo.processInfo.thermalState
+        await model.activate()
+        refreshLevel()
+    }
+
+    private func refreshLevel() {
+        horizon.update(enabled: model.settings.level && !model.dimmed && scenePhase == .active,
+                       side: model.captureSide)
+    }
+}
+
+enum CameraChrome {
+    static let rail = Color(red: 0.07, green: 0.11, blue: 0.10).opacity(0.94)
+    static let mint = Color(red: 0.65, green: 0.91, blue: 0.75)
+}
+
+private extension View {
+    func cameraRail() -> some View {
+        padding(.horizontal, 9)
+            .frame(minHeight: 44)
+            .background(CameraChrome.rail, in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+private struct ZoomHoldButton: View {
+    let symbol: String
+    let label: String
+    let start: () -> Void
+    let stop: () -> Void
+    @GestureState private var down = false
+
+    var body: some View {
+        Image(systemName: symbol)
+            .frame(width: 44, height: 44)
+            .background(down ? Color.white.opacity(0.15) : .clear)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).updating($down) { _, state, _ in state = true })
+            .onChange(of: down) { _, pressed in
+                if pressed { start() } else { stop() }
+            }
+            .onDisappear { if down { stop() } }
+            .accessibilityLabel(label)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction {
+                start()
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(95))
+                    stop()
                 }
             }
-            .navigationTitle("Stream settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { settingsOpen = false }
-                }
-            }
-        }
     }
-
-    private func message(_ text: String, icon: String, color: Color) -> some View {
-        Label(text, systemImage: icon)
-            .foregroundStyle(color)
-            .font(.footnote.weight(.medium))
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(.black.opacity(0.88), in: Capsule())
-    }
-
-    private func streamButton() {
-        if model.isStreaming {
-            model.stop()
-            return
-        }
-        guard let url = StreamConfiguration.callerURL(ip: laptopIP, port: port, latency: latency) else {
-            model.problem = "Enter the laptop’s IPv4 address and a port between 1 and 65535."
-            settingsOpen = true
-            return
-        }
-        model.start(.init(address: url, mode: mode, bitrate: bitrate, microphone: microphone))
-    }
-
-    private func refreshBattery() { battery = UIDevice.current.batteryLevel }
 }

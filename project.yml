@@ -6,13 +6,18 @@ packages:
   HaishinKit:
     url: https://github.com/HaishinKit/HaishinKit.swift.git
     exactVersion: "2.3.3"
+  libsrt:
+    url: https://github.com/HaishinKit/libsrt-xcframework.git
+    exactVersion: "1.5.7"
 targets:
   KathaCam:
     type: application
     platform: iOS
     sources:
       - path: KathaCamera
-        excludes: [Info.plist]
+        excludes: [Info.plist, Remote.html]
+      - path: KathaCamera/Remote.html
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: in.kathacamera.obs
@@ -23,13 +28,15 @@ targets:
         SUPPORTS_MACCATALYST: "NO"
         SWIFT_VERSION: "5.0"
         SWIFT_STRICT_CONCURRENCY: minimal
-        MARKETING_VERSION: "1.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "1.1"
+        CURRENT_PROJECT_VERSION: "2"
     dependencies:
       - package: HaishinKit
         product: HaishinKit
       - package: HaishinKit
         product: SRTHaishinKit
+      - package: libsrt
+        product: libsrt
 schemes:
   KathaCam:
     build:

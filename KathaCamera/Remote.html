@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Katha Camera · Remote</title>
+<style>
+:root{color-scheme:dark;--bg:#111716;--panel:#1b2421;--line:#374740;--text:#f3f6ed;--quiet:#b4c2b8;--mint:#a7e9bf}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
+main{max-width:880px;margin:auto;padding:28px 20px 48px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+h1,h2,p{margin:0} h1{font-size:1.75rem}h2{font-size:1.14rem;margin-bottom:10px}
+button,input,select{font:inherit}button,select,input:not([type=range]){min-height:44px}
+button,select,input:not([type=range]){border:1px solid var(--line);border-radius:8px;background:#24322d;color:var(--text);padding:8px 12px}
+button{cursor:pointer}button:disabled{cursor:wait;opacity:.65}
+button.primary{background:var(--mint);color:#102319;font-weight:700}
+:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
+[hidden]{display:none!important}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+.layout{display:grid;grid-template-columns:1.1fr 1fr;gap:14px}
+.wide{grid-column:1/-1}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.between{justify-content:space-between}
+.stack{display:grid;gap:9px}.field{display:flex;gap:10px;align-items:center;justify-content:space-between;min-height:44px}
+.quiet,output{color:var(--quiet)}#state{color:var(--mint);font-weight:700}
+#notice{min-height:1.5em;color:#ffd898;margin:10px 0}
+#gridFocus{width:100%;height:120px;position:relative;background:#141d18;text-align:center;color:var(--quiet);touch-action:manipulation}
+#gridFocus::before{content:"";position:absolute;inset:14px;pointer-events:none;border:1px dashed var(--line)}
+input[type=range]{width:100%;accent-color:var(--mint);min-height:40px}
+input[type=checkbox]{width:20px;height:20px;vertical-align:middle;accent-color:var(--mint)}
+@media(max-width:620px){.layout{grid-template-columns:1fr}main{padding:16px 12px 32px}}
+</style>
+<main>
+  <header>
+    <h1>Katha Camera Remote</h1>
+    <span id="state" role="status">Pair with iPhone</span>
+  </header>
+  <form class="panel stack" id="pair">
+    <label for="pin">PIN shown on the iPhone</label>
+    <div class="row">
+      <input id="pin" type="password" inputmode="numeric" minlength="8" maxlength="8" pattern="[0-9]{8}" autocomplete="off" required>
+      <button type="submit" class="primary">Connect</button>
+    </div>
+    <p class="quiet">Keep the phone and this browser on the same trusted network.</p>
+  </form>
+  <p id="notice" role="status"></p>
+  <div id="controls" class="layout" hidden>
+    <section class="panel wide">
+      <h2>Stream</h2>
+      <div class="row between">
+        <output id="stats" aria-label="Stream metrics"></output>
+        <div class="row">
+          <button id="dim" type="button">Black out phone</button>
+          <button id="stream" type="button" class="primary">Start</button>
+          <button id="unpair" type="button">Disconnect</button>
+        </div>
+      </div>
+    </section>
+    <section class="panel stack">
+      <h2>Framing</h2>
+      <label class="field">Lens
+        <select id="lens"><option>Ultra-wide</option><option>Main</option><option>Telephoto</option></select>
+      </label>
+      <div class="row between"><label for="zoom">Lens zoom</label><output id="zoomValue" for="zoom"></output></div>
+      <input id="zoom" type="range" min="1" max="6" step="0.01" value="1">
+      <div class="row between">
+        <label for="zoomSpeed">Ramp speed</label>
+        <select id="zoomSpeed"><option>Slow</option><option>Normal</option><option>Fast</option></select>
+        <button id="resetZoom" type="button">Reset to 1×</button>
+      </div>
+      <button id="gridFocus" type="button" aria-label="Set focus point. Press Enter for centre.">Click a focus point</button>
+      <label class="field">Lock focus and exposure <input id="focusLocked" type="checkbox"></label>
+    </section>
+    <section class="panel stack">
+      <h2>Capture</h2>
+      <label class="field">Video mode
+        <select id="mode"><option>1080p30</option><option>1080p60</option><option>4K30</option><option>4K60</option></select>
+      </label>
+      <label class="field">Target bitrate (Mbps) <input id="bitrate" type="number" min="5" max="50" value="25"></label>
+      <p class="quiet">Video mode and target bitrate apply on the next Start.</p>
+      <label class="field">Stabilization
+        <select id="stabilization"><option>Off</option><option>Low</option><option>Standard</option><option>Cinematic</option></select>
+      </label>
+      <output id="activeStabilization"></output>
+      <p class="quiet">Cinematic adds crop and delay.</p>
+      <label class="field">Landscape
+        <select id="rotation"><option>Left</option><option>Right</option></select>
+      </label>
+      <output id="activeRotation"></output>
+      <button id="flip" type="button">Flip 180°</button>
+    </section>
+    <section class="panel wide">
+      <h2>Preview guides</h2>
+      <div class="row between">
+        <label><input id="grid" type="checkbox"> Thirds grid</label>
+        <label><input id="cross" type="checkbox"> Centre cross</label>
+        <label><input id="safeMargins" type="checkbox"> Safe margins</label>
+        <label><input id="level" type="checkbox"> Horizon level</label>
+      </div>
+    </section>
+  </div>
+</main>
+<script>
+"use strict";
+const el = name => document.getElementById(name);
+const focusFields = ["lens", "zoomSpeed", "mode", "stabilization", "rotation"];
+const toggles = ["grid", "cross", "safeMargins", "level"];
+let pin = "", current = null, timer = 0, zoomTimer = 0, zoomPending = null, busy = false, generation = 0;
+const actions = [];
+const notice = text => el("notice").textContent = text || "";
+function disconnect() {
+  generation++;
+  pin = "";
+  current = null;
+  busy = false;
+  clearTimeout(timer);
+  clearTimeout(zoomTimer);
+  zoomPending = null;
+  actions.length = 0;
+  el("controls").hidden = true;
+  el("pair").hidden = false;
+  el("pin").value = "";
+  el("state").textContent = "Pair with iPhone";
+}
+function render(state) {
+  current = state;
+  el("controls").hidden = false;
+  el("pair").hidden = true;
+  el("state").textContent = state.status;
+  const rate = state.rate == null ? "" : state.rate.toFixed(1) + " Mbps sent";
+  const lag = state.rtt == null ? "" : state.rtt.toFixed(1) + " ms RTT";
+  const battery = state.battery == null ? "" : state.battery + "% battery";
+  el("stats").textContent = [state.liveMode, rate, state.liveTarget && state.liveTarget + " Mbps target", lag, battery, state.thermal].filter(Boolean).join(" · ");
+  el("stream").textContent = state.stopping ? "Stopping…" : state.running ? "Stop" : "Start";
+  el("stream").disabled = state.stopping;
+  el("dim").textContent = state.dimmed ? "Restore phone display" : "Black out phone";
+  el("dim").disabled = !state.running;
+  for (const id of focusFields.concat("bitrate")) if (document.activeElement !== el(id)) el(id).value = state[id];
+  if (document.activeElement !== el("zoom")) {
+    el("zoom").min = state.minZoom;
+    el("zoom").max = state.maxZoom;
+    el("zoom").value = state.zoom;
+    el("zoomValue").textContent = state.zoom.toFixed(2) + "×  " + state.focal;
+  }
+  for (const id of toggles.concat("focusLocked")) el(id).checked = state[id];
+  el("activeStabilization").textContent = "Active on stream · " + state.activeStabilization;
+  el("activeRotation").textContent = "Active landscape · " + state.activeRotation;
+}
+async function request(command) {
+  if (!pin) return;
+  if (busy) {
+    if (command && actions.length < 8) actions.push(command);
+    return;
+  }
+  const token = generation;
+  busy = true;
+  clearTimeout(timer);
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), 4500);
+  try {
+    const headers = {"X-Katha-PIN": pin};
+    if (command) headers["Content-Type"] = "application/json";
+    const response = await fetch(command ? "/api/action" : "/api/state", {
+      method: command ? "POST" : "GET", headers,
+      body: command ? JSON.stringify(command) : undefined,
+      signal: controller.signal
+    });
+    if (token !== generation) return;
+    if (response.status === 401) { disconnect(); notice("Wrong PIN. Check the current PIN on the phone."); return; }
+    if (response.status === 429) { disconnect(); notice("Too many tries. Wait 30 seconds and enter the current PIN."); return; }
+    if (response.status === 409) { notice((await response.json()).error); return; }
+    if (!response.ok) throw new Error("Camera unavailable");
+    const state = await response.json();
+    if (token !== generation) return;
+    render(state);
+    notice(state.statusMessage || "");
+  } catch (_) {
+    if (token === generation) {
+      el("state").textContent = "Reconnecting";
+      notice("Keep Katha Camera open and check the network. Reconnecting…");
+    }
+  } finally {
+    clearTimeout(deadline);
+    if (token === generation) {
+      busy = false;
+      if (pin && actions.length) timer = setTimeout(() => request(actions.shift()), 0);
+      else if (pin && !document.hidden) timer = setTimeout(() => request(), 1400);
+    }
+  }
+}
+el("pair").addEventListener("submit", event => {
+  event.preventDefault();
+  pin = el("pin").value;
+  request();
+});
+el("unpair").onclick = () => { disconnect(); notice(""); el("pin").focus(); };
+document.addEventListener("visibilitychange", () => { if (!document.hidden) request(); });
+el("stream").onclick = () => { if (current) request({action: current.running ? "stop" : "start"}); };
+el("dim").onclick = () => { if (current) request({action: "dim", enabled: !current.dimmed}); };
+el("flip").onclick = () => request({action: "flip"});
+el("resetZoom").onclick = () => { el("zoom").blur(); request({action: "zoom", number: 1}); };
+for (const id of focusFields) el(id).onchange = () => { el(id).blur(); request({action: id, value: el(id).value}); };
+for (const id of toggles) el(id).onchange = () => request({action: id, enabled: el(id).checked});
+el("focusLocked").onchange = () => request({action: "focusLock", enabled: el("focusLocked").checked});
+el("bitrate").onchange = () => { el("bitrate").blur(); request({action: "bitrate", number: Number(el("bitrate").value)}); };
+function flushZoom() {
+  if (zoomPending == null || !pin) return;
+  if (busy) { zoomTimer = setTimeout(flushZoom, 100); return; }
+  const value = zoomPending;
+  zoomPending = null;
+  request({action: "zoom", number: value});
+}
+el("zoom").oninput = () => {
+  zoomPending = Number(el("zoom").value);
+  el("zoomValue").textContent = zoomPending.toFixed(2) + "×";
+  clearTimeout(zoomTimer);
+  zoomTimer = setTimeout(flushZoom, 100);
+};
+el("zoom").onchange = () => { el("zoom").blur(); flushZoom(); };
+el("gridFocus").onclick = event => {
+  const bounds = el("gridFocus").getBoundingClientRect();
+  const x = event.detail ? (event.clientX - bounds.left) / bounds.width : 0.5;
+  const y = event.detail ? (event.clientY - bounds.top) / bounds.height : 0.5;
+  request({action: "focus", x: Math.max(0, Math.min(1, x)), y: Math.max(0, Math.min(1, y))});
+};
+</script>
+</html>

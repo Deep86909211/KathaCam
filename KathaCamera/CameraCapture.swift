@@ -19,7 +19,7 @@ enum CameraLens: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-enum VideoMode: String, CaseIterable, Identifiable, Sendable {
+enum VideoMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case hd30 = "1080p30"
     case hd60 = "1080p60"
     case uhd30 = "4K30"
@@ -29,6 +29,14 @@ enum VideoMode: String, CaseIterable, Identifiable, Sendable {
     var width: Int { self == .hd30 || self == .hd60 ? 1920 : 3840 }
     var height: Int { self == .hd30 || self == .hd60 ? 1080 : 2160 }
     var fps: Int32 { self == .hd30 || self == .uhd30 ? 30 : 60 }
+}
+
+struct CaptureReadout: Sendable {
+    let minZoom: Double
+    let maxZoom: Double
+    let fieldOfView: Double
+    let preferred: AVCaptureVideoStabilizationMode
+    let active: AVCaptureVideoStabilizationMode
 }
 
 enum CameraError: LocalizedError {
@@ -71,6 +79,10 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var currentMode: VideoMode?
     private var focusRevision = 0
     private var wantsRunning = false
+    private var stabilization = Stabilization.off
+    private var orientation = LandscapeSide.right
+    private var requestedZoom: (factor: Double, rate: Float)?
+    private var zoomPending = false
     private var videoSink: AsyncStream<CMSampleBuffer>.Continuation?
     private var audioSink: AsyncStream<CMSampleBuffer>.Continuation?
 
@@ -88,7 +100,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     deinit { NotificationCenter.default.removeObserver(self) }
 
-    func configure(lens: CameraLens, mode: VideoMode) async throws -> Double {
+    func configure(lens: CameraLens, mode: VideoMode) async throws -> CaptureReadout {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 do {
@@ -96,7 +108,8 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                     self.wantsRunning = true
                     if !self.session.isRunning { self.session.startRunning() }
                     guard self.session.isRunning else { throw CameraError.unavailableCapture }
-                    continuation.resume(returning: min(6, Double(device.maxAvailableVideoZoomFactor)))
+                    self.applyFraming()
+                    continuation.resume(returning: self.readout(device))
                 } catch {
                     continuation.resume(throwing: error)
                 }
@@ -167,7 +180,11 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             let interval = CMTime(value: 1, timescale: mode.fps)
             device.activeVideoMinFrameDuration = interval
             device.activeVideoMaxFrameDuration = interval
-            if replacing { device.videoZoomFactor = 1 }
+            if replacing {
+                self.requestedZoom = nil
+                device.videoZoomFactor = max(device.minAvailableVideoZoomFactor,
+                                             min(1, device.maxAvailableVideoZoomFactor))
+            }
         } catch {
             if addingOutput, session.outputs.contains(videoOutput) { session.removeOutput(videoOutput) }
             if replacing {
@@ -176,15 +193,57 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             }
             throw error
         }
-        if let connection = videoOutput.connection(with: .video) {
-            if connection.isVideoOrientationSupported { connection.videoOrientation = .landscapeRight }
-            if connection.isVideoStabilizationSupported { connection.preferredVideoStabilizationMode = .off }
-        }
         videoInput = input
         currentLens = lens
         currentMode = mode
         focusRevision += 1
         return device
+    }
+
+    func setFraming(_ orientation: LandscapeSide, stabilization: Stabilization) async -> CaptureReadout? {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.orientation = orientation
+                self.stabilization = stabilization
+                self.applyFraming()
+                continuation.resume(returning: self.videoInput.map { self.readout($0.device) })
+            }
+        }
+    }
+
+    func framingReadout() async -> CaptureReadout? {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: self.videoInput.map { self.readout($0.device) })
+            }
+        }
+    }
+
+    private func applyFraming() {
+        guard let device = videoInput?.device, let connection = videoOutput.connection(with: .video) else {
+            return
+        }
+        if connection.isVideoOrientationSupported, connection.videoOrientation != orientation.video {
+            connection.videoOrientation = orientation.video
+        }
+        if connection.isVideoStabilizationSupported {
+            let mode = stabilization.mode(for: device.activeFormat)
+            if connection.preferredVideoStabilizationMode != mode {
+                connection.preferredVideoStabilizationMode = mode
+            }
+        }
+    }
+
+    private func readout(_ device: AVCaptureDevice) -> CaptureReadout {
+        let connection = videoOutput.connection(with: .video)
+        let supported = connection?.isVideoStabilizationSupported == true
+        return CaptureReadout(
+            minZoom: Double(device.minAvailableVideoZoomFactor),
+            maxZoom: Double(device.maxAvailableVideoZoomFactor),
+            fieldOfView: Double(device.activeFormat.videoFieldOfView),
+            preferred: supported ? connection?.preferredVideoStabilizationMode ?? .off : .off,
+            active: supported ? connection?.activeVideoStabilizationMode ?? .off : .off
+        )
     }
 
     func setMicrophone(_ enabled: Bool) async throws {
@@ -272,13 +331,20 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
     }
 
-    func zoom(to requested: Double) {
+    func zoom(to requested: Double, rate: Float) {
         queue.async {
-            guard let device = self.videoInput?.device else { return }
-            let factor = max(device.minAvailableVideoZoomFactor,
-                             min(CGFloat(requested), device.maxAvailableVideoZoomFactor))
-            self.withLockedDevice(device) {
-                device.ramp(toVideoZoomFactor: factor, withRate: 8)
+            self.requestedZoom = (requested, rate)
+            guard !self.zoomPending else { return }
+            self.zoomPending = true
+            self.queue.asyncAfter(deadline: .now() + .milliseconds(33)) {
+                self.zoomPending = false
+                guard let target = self.requestedZoom, let device = self.videoInput?.device else { return }
+                self.requestedZoom = nil
+                let factor = max(device.minAvailableVideoZoomFactor,
+                                 min(CGFloat(target.factor), device.maxAvailableVideoZoomFactor))
+                self.withLockedDevice(device) {
+                    device.ramp(toVideoZoomFactor: factor, withRate: target.rate)
+                }
             }
         }
     }

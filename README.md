@@ -1,76 +1,107 @@
 # Katha Camera
 
-Use an iPhone as a second camera in OBS Studio on Windows. The phone captures and encodes the feed locally, then sends H.264 in MPEG-TS over SRT to OBS. Audio is optional AAC. The app runs in the foreground on iOS 17 or later and uses the rear lenses in landscape.
+<img src="KathaCamera/Assets.xcassets/AppIcon.appiconset/AppIcon.png" alt="Katha Camera icon" width="92">
 
-Defaults are **1080p60**, **25 Mbps** target video bitrate, **200 ms** SRT latency, **UDP 9000**, main lens, and microphone off. The other capture modes are 1080p30, 4K30, and 4K60. The phone negotiates the selected format with the physical lens. If a lens cannot run that mode, the app shows an error and keeps the previous lens active. A successful switch keeps the same SRT session. Expect a brief pause as the new camera starts.
+| Camera | Settings | Browser remote |
+|---|---|---|
+| [![Camera UI preview](docs/screenshots/camera.png)](docs/screenshots/camera.png) | [![Settings UI preview](docs/screenshots/settings.png)](docs/screenshots/settings.png) | [![Browser remote screenshot](docs/screenshots/remote-control.png)](docs/screenshots/remote-control.png) |
 
-## Build the unsigned IPA
+The iPhone images are UI renders on Windows. The remote screenshot shows the bundled HTML running in Chromium with simulated camera data. Commit the icon and all screenshot PNGs to GitHub as binary files.
 
-This code lives in the existing `Deep86909211/KathaCam` repository so its
-already-working GitHub Actions workflow builds it — no new repository or
-workflow file is needed. The XcodeGen target is named `KathaCam` to match
-that workflow; the app itself is **Katha Camera**
-(bundle ID `in.kathacamera.obs`, HaishinKit 2.3.3).
+Use an iPhone as a second camera for OBS Studio on Windows. iOS 17 or later. The phone encodes H.264 and optionally AAC, and the OBS Media Source decodes MPEG-TS. 1080p60, 25 Mbps, 200 ms, port 9000, the main lens, stabilization Off, and microphone Off are the starting settings.
 
-Every push to `main` starts the **Build KathaCam IPA** workflow. Open the
-successful run in the **Actions** tab, download the
-**KathaCam-unsigned-ipa** artifact, and extract it to get `KathaCam.ipa`.
-Keep the IPA itself intact and move it to the iPhone's Files app.
+## Build and install
 
-No signing credentials are needed in GitHub. The workflow builds a Release
-arm64 app for iPhone without signing and places it under
-`Payload/KathaCam.app` in the IPA.
+1. Clone or pull [Deep86909211/KathaCam](https://github.com/Deep86909211/KathaCam). Copy the source ZIP contents into the repository root. Keep `.github`, `KathaCamera`, `companion`, `docs`, and `project.yml` at their original paths. Run `git status` and confirm the PNG assets are included.
+2. Push to `main`, or start **Actions → Build KathaCam IPA → Run workflow**. The existing workflow uses the `KathaCam` project, target and scheme. It builds with Swift 5 and minimal strict concurrency. HaishinKit and SRTHaishinKit resolve to 2.3.3. The direct USB loopback receiver shares the package’s libsrt 1.5.7.
+3. Download **KathaCam-unsigned-ipa** from the successful run. Unzip the artifact to get `KathaCam.ipa`. The display name is **Katha Camera** and the bundle ID is `in.kathacamera.obs`.
+4. On iPhone, open FlareStore and import `KathaCam.ipa`. Sign with your valid certificate and matching provisioning profile, then tap **Install**. Reuse the same signing bundle ID when updating so your saved settings carry over. Allow Camera and Local Network access when asked. Mic permission is only requested when the mic is enabled.
 
-## Sign and install with FlareStore
+[FlareStore iOS guide](https://flarestore.app/guide/ios/) · [GitHub artifact downloads](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
 
-1. Open FlareStore on the iPhone. If your certificate is already imported, skip to step 2. Otherwise open **Settings → Certificates → Add Certificate**. Import your matching `.p12` and `.mobileprovision` and enter the P12 password if required. Your iPhone must be covered by that profile.
-2. From FlareStore Home, tap **+ Import** and select **KathaCam.ipa** from Files.
-3. In **Library**, open the IPA and tap **Sign** with your certificate. The source bundle ID is `in.kathacamera.obs`. If your profile requires a different ID, use **Edit** before signing and enter the ID authorized by your profile. Reuse the same ID for updates.
-4. Tap **Install** and confirm the iOS prompt. Launch **Katha Camera** and allow Camera access. On the first connection attempt, allow Local Network access. Microphone permission is requested only if you turn it on.
+## Pick a connection
 
-[FlareStore's iOS installation guide](https://flarestore.app/guide/ios/) · [Apple's profile requirements](https://developer.apple.com/help/account/provisioning-profiles/create-an-ad-hoc-provisioning-profile/)
+| In the app | Phone → Windows | In OBS |
+|---|---|---|
+| **Wi-Fi** | SRT to the laptop LAN IPv4 | SRT listener |
+| **USB cable** | TCP over Apple’s usbmuxd cable tunnel | Localhost UDP with the Windows companion |
+| **USB tethering** | SRT to the laptop’s Apple Mobile Device Ethernet IPv4 | SRT listener |
 
-## Set up the OBS camera source
+Wi-Fi and tethering each remember their own laptop address, recent addresses, port, and latency. Direct USB remembers the OBS UDP port. **Test connection** tries the SRT handshake or checks whether the USB companion reached the phone. It sends no video. If the SRT test consumes the waiting OBS connection, reopen the Media Source before tapping Start. The app reports the phone’s IPv4 addresses, active subnets, and the most specific matching subnet for the chosen laptop IP. Use Windows ipconfig to identify the laptop itself.
 
-1. On a trusted local network, connect the iPhone and laptop to the same router, or use USB tethering below. On Windows, run `ipconfig` and find the laptop's **IPv4 Address** on the connected adapter. Enter that address in the app's gear menu. Keep port **9000** and latency **200 ms** for the first test.
-2. In the intended OBS scene, select **Sources → + → Media Source** and name it **iPhone Katha Camera**. Disable **Local File**.
-3. Paste this exact URL into **Input** for the default app settings.
+### Wi-Fi or USB tethering with SRT
+
+1. **Wi-Fi:** Join a trusted router from both devices. A laptop connected to the router with Ethernet also works. In Windows PowerShell, run `ipconfig` and copy the laptop’s IPv4 address for that adapter.
+2. **USB tethering:** Install Apple Devices or iTunes. Plug in a USB data cable, unlock the iPhone, and tap **Trust**. In iPhone Settings, turn on **Personal Hotspot → Allow Others to Join**. Run `ipconfig` on Windows and use the **IPv4 Address** from the Apple Mobile Device Ethernet adapter. `Get-NetAdapter` can help identify its name. Use the laptop IPv4 rather than the gateway. A mobile plan that supports Personal Hotspot is required.
+3. In Katha Camera, select the corresponding profile, paste the laptop IP, and tap **Copy OBS URL**. In OBS, add one **Media Source**, uncheck **Local File**, paste the URL into **Input**, and set **Input Format** to `mpegts`. Keep **Close file when inactive** off to reuse the same source between scenes. Use **Add Existing** in a second scene.
+4. Start the OBS source before starting the phone. Permit inbound UDP for the configured OBS port on the matching Windows firewall profile. Check the picture before switching the scene on air.
+
+The Balanced URL at port 9000 is:
+
+```text
+srt://0.0.0.0:9000?mode=listener&latency=200000&timeout=5000000
+```
+
+### USB cable with the Windows companion
+
+1. Install **Apple Devices** or **iTunes** and make sure Windows recognizes the unlocked iPhone. Use a USB data cable and tap **Trust This Computer**. You can leave Personal Hotspot off.
+2. In the app, select **USB cable**. This opens a loopback-only TCP listener on iPhone port **8766** while the app is in the foreground.
+3. Run `KathaCamUSB.exe` on the same Windows laptop as OBS. The executable is built by running `powershell -ExecutionPolicy Bypass -File .\companion\build.ps1` from the repo root. This uses the .NET Framework compiler built into typical Windows 10/11 installations. Leave the companion window open. Use `--list` and `--device USB-serial` if multiple USB Apple devices are attached.
+4. In OBS add a **Media Source** with **Local File** off and **Input Format** set to `mpegts`. Paste this exact default URL. If you choose a different relay port in the app, pass the same port when starting the companion, for example `KathaCamUSB.exe --port 9010`, then copy the updated OBS URL.
 
    ```text
-   srt://0.0.0.0:9000?mode=listener&latency=200000&timeout=5000000
+   udp://127.0.0.1:9000?fifo_size=2048&overrun_nonfatal=1
    ```
 
-4. Set **Input Format** to `mpegts`. Enable **Use hardware decoding when available** to try offloading the decode on the laptop. Leave **Close file when inactive** off so scene switches can reuse the connection. Reuse the same OBS source in other scenes with **Add Existing**. Create one listener per port.
-5. Start with **Network Buffering** at **2 MB**. For lower delay on a clean cable or LAN, try **0 MB** and put it back if playback stutters. If you tune SRT latency, match the values across both ends. The app uses milliseconds and OBS uses microseconds, so **120 ms** corresponds to `latency=120000`. Leave other FFmpeg options empty for the first test.
-6. Click **OK**, then tap **Start** on the phone. The app shows **Live** after SRT reports outgoing media. Check the picture in OBS before putting the scene on air. The rate shown is the observed SRT send rate. Your selected H.264 bitrate is a target, so the figures can differ.
+5. Tap **Test connection** to confirm the cable tunnel, then **Start** and check OBS. The companion prints when MPEG-TS starts arriving. Disconnecting or quitting the companion interrupts the picture. Reconnect the cable or reopen the companion, and the app will wait for it and resume.
 
-Use the lens menu to change angle and the slider to zoom on that lens. Tap the preview to focus again. Hold a point briefly to lock focus and exposure where the lens supports it. Tap the moon to turn the display black and lower brightness while the camera keeps sending. Tap anywhere to restore the controls. Leave the app open for the duration of the Katha. Switching apps or locking the phone ends the stream.
+A normal iOS app can serve TCP on its loopback address. Apple’s Windows Mobile Device Service on `127.0.0.1:27015` tunnels the companion’s connection to that phone port over USB. The app uses the same HaishinKit encoder and muxer through a short, iPhone-only SRT loopback hop with a 20 ms target. The companion copies complete MPEG-TS packets to localhost UDP. It runs as a separate process, loads no OBS plugin, and performs no encoding or decoding. UDP delivery provides no OBS acknowledgement. A successful USB connection only confirms the tunnel, so check the OBS preview. USB tethering remains the companion-free alternative.
 
-[OBS SRT guide](https://obsproject.com/kb/srt-protocol-streaming-guide) · [OBS Media Source controls](https://obsproject.com/kb/media-sources)
+[usbmuxd client and Apple Windows support](https://github.com/libimobiledevice/libusbmuxd) · [Apple Personal Hotspot instructions](https://support.apple.com/guide/iphone/share-your-internet-connection-iph45447ca6/27/ios/27)
 
-## Use the USB cable instead of Wi-Fi
+## Lower latency and measure it
 
-1. Install **Apple Devices** or **iTunes** on Windows so it has Apple's USB network driver.
-2. Connect the unlocked iPhone with a USB-C **data** cable. If asked, tap **Trust** on the iPhone and enter its passcode. In iPhone **Settings → Personal Hotspot**, turn on **Allow Others to Join**. This feature must be available on your mobile plan.
-3. On Windows, run `ipconfig` again. Identify the **Ethernet** adapter added by the phone. Run `Get-NetAdapter` in PowerShell to match its name to a description such as **Apple Mobile Device Ethernet**. Unplug and reconnect briefly if you need to identify which adapter appears.
-4. Copy that adapter's **IPv4 Address** into Katha Camera. For example, if it shows `172.20.10.2`, enter `172.20.10.2`. The adapter's **Default Gateway** is normally the phone's address. Use the laptop's address from the **IPv4 Address** line.
-5. Leave the OBS listener URL on `0.0.0.0`. It listens across the laptop's interfaces. Start the app using the USB adapter IP. In a test recording, unplug the cable briefly and confirm the feed stops, then reconnect and watch it recover. Skip this test during a live broadcast.
+| Preset | App ms | OBS µs (`latency=`) | Initial OBS Network Buffering | Use when |
+|---|---:|---:|---:|---|
+| Ultra-low | 80 | 80000 | 0 MB | Clean cable or quiet LAN and a verified test recording |
+| Low | 120 | 120000 | 0 MB | Strong Wi-Fi or tethering with room for brief jitter |
+| Balanced | 200 | 200000 | 2 MB | Start here for a 4-hour Katha |
+| Stable | 350 | 350000 | 2 MB | Busy network with intermittent packet loss |
 
-USB Personal Hotspot creates a network link over the cable. Windows may also choose it for internet traffic, including OBS's YouTube or Facebook upload. Check the laptop's uplink before going live. If the phone and laptop cannot reach each other through the USB adapter on your setup, use their shared router and its Windows adapter IP.
+For SRT, match both ends. A larger SRT window gives retransmissions more time and increases delay. If a low preset stutters, return to Balanced before changing other options. Direct USB does not use these SRT presets between the phone and OBS. Use the UDP URL above and start with 0 MB OBS Network Buffering if available. Try **Use hardware decoding when available**, and compare OBS statistics and the preview. At 4K, decoding and scaling may be the largest cost on an older laptop.
 
-[Apple's USB Personal Hotspot instructions](https://support.apple.com/guide/iphone/share-your-internet-connection-iph45447ca6/ios)
+Video capture discards late frames. The app’s handoff and HaishinKit’s video input queue are each bounded to one frame for Ultra-low/Low and direct USB, and two for Balanced/Stable. VideoToolbox requests H.264 low-latency rate control, no frame reordering and one-second keyframes. Actual frame timing and codec support depend on the camera, encoder and OBS. The status bar shows transport send rate and target bitrate. RTT is the SRT round trip, separate from measured picture delay.
+
+**Clap test:** Point Katha Camera at someone clapping. Frame the clapper and the OBS laptop preview together using a second phone at 120 fps or higher. Count frames from the real hand contact to the hand contact on the OBS monitor. Divide by the recording frame rate and multiply by 1,000 for milliseconds. Repeat five times and compare the middle and worst result. Record locally in OBS with the mixer as well. If the clap audio arrives ahead of the picture, delay the earlier source in OBS by the measured difference.
+
+[OBS SRT guide](https://obsproject.com/kb/srt-protocol-streaming-guide) · [FFmpeg protocol options](https://ffmpeg.org/ffmpeg-protocols.html#srt)
+
+## Camera controls
+
+- Switch the physical lens while the stream is live. Unsupported lens/mode combinations leave the previous lens active. A supported switch can pause the picture briefly without closing SRT.
+- Pinch or use the log-scale slider to ramp zoom. Hold +/− for continuous adjustment and tap the zoom readout to reset to 1×. Slow, Normal and Fast change the ramp. The mm equivalent is a field-of-view estimate for the active format and zoom. Digital crop and stabilization affect framing.
+- Tap to refocus or hold to lock focus and exposure where the lens supports it. Off requests no connection-level video stabilization. Low requests Apple’s low-latency mode on iOS 26+ when the active format supports it. Standard and Cinematic use their named modes when available. Unsupported modes fall back to Off. The app reads the stream and preview connection’s active mode separately because those connections can differ. Cinematic adds crop and latency. The phone’s physical sensor-shift behavior and apparent framing also depend on the lens and capture format. AVFoundation does not expose an independent optical-stabilizer switch here.
+- Rule-of-thirds, centre cross, safe margins and the CoreMotion level are preview-only and independently saved. The level turns green within ±1°. All guides and the preview are disabled during blackout.
+- Landscape Left/Right locks the window and capture to the system-confirmed landscape side. **Flip 180°** swaps sides. The outgoing frame remains landscape. iOS may deny a geometry change while presenting certain system interfaces. The app shows the actual side in settings.
+- Choose 5/10/15/20/25/35/50 Mbps or use the slider. Video mode, target bitrate and microphone apply on the next **Start**. For a weak laptop, test 1080p30 at 10–15 Mbps first. Prefer 4K only when you need the crop and both ends stay cool and stable.
+- Tap the moon to dim the display and detach the preview while capture continues. Tap anywhere to wake it. The screen stays awake while streaming. Keep the app in front. Locking the phone or putting the app in the background stops capture, closes the remote, and restores display brightness.
+
+## Browser remote
+
+1. Open **Settings → Remote**, enable **Local remote** and pick the phone’s URL on the network your browser is using. Scan the QR code or copy the URL. For direct USB video, use Wi-Fi separately for the remote. USB tethering can carry the remote if the phone and browser can reach each other on that subnet.
+2. Open the URL in a browser and enter the eight-digit PIN displayed on the phone. Remote uses local HTTP on a trusted private IPv4 subnet, with no account or cloud service. It keeps the PIN in browser memory for the session, rejects other origins and nonlocal peers, and rate-limits wrong PIN attempts. Turn it off on a shared or guest network.
+3. The page can start/stop, change lens, ramp zoom, set a normalized focus point, lock focus/exposure, change the next stream’s mode and bitrate, set stabilization and landscape side, flip, toggle guides and dim/wake the screen. The focus pad shows normalized frame coordinates. Use OBS to see the picture. The browser fetches state while visible and automatically retries after a brief link drop. Re-enable Remote to get a fresh PIN after the phone backgrounds.
 
 ## Troubleshooting
 
 | Symptom | Check |
 |---|---|
-| Black screen in OBS | Confirm the phone has a preview and shows **Live**. Check `mpegts`, show the source in the scene, and try toggling hardware decoding. Close and reopen the OBS source if it did not reopen its listener. |
-| High latency | Try the cable or a strong LAN, then reduce Network Buffering and test. Match SRT latency on both ends. If the laptop is decoding other video at the same time, test 1080p30 and check **View → Stats** while recording. For a mixer mic or another camera, measure the delay with a clap test and apply a sync offset to the earlier source. |
-| Connection refused or repeated reconnects | Make sure OBS is listening on the same port the app uses. Check the laptop adapter IP, iPhone Local Network permission, and Windows Firewall. Run `Get-NetUDPEndpoint -LocalPort 9000` when the OBS source is active. Check that UDP 9000 is allowed on that adapter's Windows network profile. Switch away from a guest Wi-Fi network if it isolates devices. |
-| Overheating | Move out of direct sun, remove a thick case, dim the display, and use 1080p30. If transport is struggling, try 10–15 Mbps instead of 25 Mbps. Stop and cool the phone if it shows a critical thermal warning. |
+| Waiting for OBS | Confirm the laptop adapter IPv4 and UDP port, open the listener in OBS, allow the app’s Local Network permission, and check inbound Windows Firewall. Guest Wi-Fi may isolate the devices. |
+| Waiting for USB | Unlock and trust the laptop, verify the USB data cable and Apple Mobile Device Service, and leave the companion window open. Choose the attached device explicitly if more than one is listed. |
+| USB has bytes but OBS shows black | Check the localhost UDP URL and the companion’s `--port`. Close any competing source on the same port and reopen the Media Source. Check the Input Format and try disabling hardware decode if the driver rejects it. |
+| SRT black screen | Verify `mpegts`, one listener on the port and an active OBS source. A Test connection can leave OBS waiting on the old socket. Reopen that source and Start again. |
+| Too much delay | Match SRT latency, try the lower profile and 0 MB on a clean link, and verify with the clap test. Use Off stabilization, hardware decoding, and 1080p if the laptop struggles. |
+| Phone runs hot | Lower to 1080p30, dim the preview, keep the phone ventilated, and take a break if the warning becomes critical. Rehearse with the actual power and mount setup. |
+| Browser won’t connect | Keep the app foregrounded. Check the current URL and PIN, enable Local Network access, and use the same LAN rather than an isolated guest network. |
 
-For a four-hour event, do a full-length OBS local recording with the actual lens, network, power setup, and mixer. Test all intended scene changes and one reconnect before relying on the setup live. Use 4K only when the extra cropping room makes a visible difference and the phone and laptop sustain it.
-
-## Verification status
-
-This project was authored on Windows. The first GitHub Actions run is the Xcode build check. A physical iPhone and Windows OBS session are required to verify lens combinations, FlareStore signing, USB routing, image quality, and four-hour stability.
+See [changes and verification](docs/changes.md) for the checked components and device test checklist.

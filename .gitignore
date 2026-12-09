@@ -1,6 +1,7 @@
 KathaCam.xcodeproj/
-KathaCamera.xcodeproj/
 .build/
 build/
 .DS_Store
 *.ipa
+Payload/
+companion/KathaCamUSB.exe

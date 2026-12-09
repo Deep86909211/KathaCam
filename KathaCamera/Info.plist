@@ -27,7 +27,7 @@
     <key>NSMicrophoneUsageDescription</key>
     <string>Send iPhone microphone audio to OBS only when you turn on the microphone.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Send the camera feed directly to OBS Studio on your local network.</string>
+    <string>Send the camera feed to OBS Studio and optionally accept PIN-protected camera controls on your local network.</string>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>
@@ -38,6 +38,7 @@
     <key>UISupportedInterfaceOrientations</key>
     <array>
         <string>UIInterfaceOrientationLandscapeRight</string>
+        <string>UIInterfaceOrientationLandscapeLeft</string>
     </array>
 </dict>
 </plist>

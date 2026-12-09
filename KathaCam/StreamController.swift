@@ -155,9 +155,9 @@ final class StreamController: ObservableObject {
             videoSize: mode.size,
             bitRate: Int(bitrateMbps * 1_000_000),
             profileLevel: kVTProfileLevel_H264_High_AutoLevel as String,
-            maxKeyFrameIntervalDuration: 1,
             scalingMode: .trim,
             bitRateMode: .average,
+            maxKeyFrameIntervalDuration: 1,
             allowFrameReordering: false,
             isHardwareEncoderEnabled: true
         )
@@ -294,7 +294,7 @@ final class StreamController: ObservableObject {
                         throw URLError(.badURL)
                     }
                     try await self.connection.connect(url)
-                    try await self.stream.publish()
+                    await self.stream.publish()
                     self.state = .live
                     self.statusText = "LIVE to OBS (\(trimmedHost):\(port))"
                     return

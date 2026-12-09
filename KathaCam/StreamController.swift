@@ -138,7 +138,7 @@ final class StreamController: ObservableObject {
                     return
                 }
                 let session = AVAudioSession.sharedInstance()
-                try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+                try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
                 try session.setActive(true)
                 try await mixer.attachAudio(AVCaptureDevice.default(for: .audio))
             } else {
@@ -153,8 +153,8 @@ final class StreamController: ObservableObject {
     private func applyVideoSettings(mode: VideoMode, bitrateMbps: Double) async {
         let settings = VideoCodecSettings(
             videoSize: mode.size,
-            profileLevel: kVTProfileLevel_H264_High_AutoLevel as String,
             bitRate: Int(bitrateMbps * 1_000_000),
+            profileLevel: kVTProfileLevel_H264_High_AutoLevel as String,
             maxKeyFrameIntervalDuration: 1,
             scalingMode: .trim,
             bitRateMode: .average,
@@ -289,7 +289,10 @@ final class StreamController: ObservableObject {
                 do {
                     // SRT socket options are passed as URL query parameters.
                     // libsrt reads "latency" in milliseconds on the sender side.
-                    let url = "srt://\(trimmedHost):\(port)?latency=\(latencyMs)"
+                    let urlString = "srt://\(trimmedHost):\(port)?latency=\(latencyMs)"
+                    guard let url = URL(string: urlString) else {
+                        throw URLError(.badURL)
+                    }
                     try await self.connection.connect(url)
                     try await self.stream.publish()
                     self.state = .live

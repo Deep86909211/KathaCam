@@ -1,0 +1,53 @@
+name: Build KathaCam IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned app
+        run: |
+          xcodebuild build \
+            -project KathaCam.xcodeproj \
+            -scheme KathaCam \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/KathaCam.app"
+          test -d "$APP_PATH"
+          rm -rf Payload KathaCam.ipa
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry KathaCam.ipa Payload
+          ls -lh KathaCam.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: KathaCam-unsigned-ipa
+          path: KathaCam.ipa
+          if-no-files-found: error

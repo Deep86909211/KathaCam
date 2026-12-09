@@ -1,5 +1,6 @@
 KathaCam.xcodeproj/
+KathaCamera.xcodeproj/
+.build/
 build/
-Payload/
-*.ipa
 .DS_Store
+*.ipa
